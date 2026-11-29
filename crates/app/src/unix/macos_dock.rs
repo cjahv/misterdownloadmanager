@@ -22,17 +22,19 @@ enum Meter {
 
 fn meter(parts: impl Iterator<Item = (Option<u64>, u64, bool)>) -> Option<Meter> {
     let (mut done, mut total) = (0u128, 0u128);
+    let mut active = false;
     for (size, downloaded, working) in parts {
-        match size {
-            Some(size) if size > 0 && !working => {
-                done += u128::from(downloaded.min(size));
-                total += u128::from(size);
-            }
-            _ => return Some(Meter::Working),
+        active = true;
+        if let Some(size) = size.filter(|&size| size > 0 && !working) {
+            done += u128::from(downloaded.min(size));
+            total += u128::from(size);
         }
     }
+    if total == 0 {
+        return active.then_some(Meter::Working);
+    }
     // An active download can have all its bytes before its final state arrives.
-    (total > 0).then(|| Meter::Transfer(((done * 100 / total).min(99)) as u8))
+    Some(Meter::Transfer((done * 100 / total).min(99) as u8))
 }
 
 pub(super) struct Tile {
@@ -61,18 +63,25 @@ define_class!(
             NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.11, 0.15, 0.92).setFill();
             let radius = track.size.height / 2.0;
             NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(track, radius, radius).fill();
-            let mut fill = track;
+            NSColor::whiteColor().setFill();
             match tile.meter.get() {
-                Meter::Transfer(percent) => fill.size.width *= f64::from(percent) / 100.0,
-                Meter::Working => {
-                    fill.origin.x += track.size.width * 0.35;
-                    fill.size.width *= 0.30;
+                Meter::Transfer(percent) if percent > 0 => {
+                    let mut fill = track;
+                    fill.size.width *= f64::from(percent) / 100.0;
+                    let radius = radius.min(fill.size.width / 2.0);
+                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(fill, radius, radius).fill();
                 }
-            }
-            if fill.size.width > 0.0 {
-                NSColor::whiteColor().setFill();
-                let radius = radius.min(fill.size.width / 2.0);
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(fill, radius, radius).fill();
+                Meter::Working => {
+                    let dot = track.size.height * 0.48;
+                    for center in [0.40, 0.50, 0.60] {
+                        let origin = NSPoint::new(
+                            track.origin.x + track.size.width * center - dot / 2.0,
+                            track.origin.y + (track.size.height - dot) / 2.0,
+                        );
+                        NSBezierPath::bezierPathWithOvalInRect(NSRect::new(origin, NSSize::new(dot, dot))).fill();
+                    }
+                }
+                Meter::Transfer(_) => {}
             }
         }
     }
@@ -178,7 +187,12 @@ pub(crate) fn update(ctx: &egui::Context, items: &[Item], visible: bool) {
         }
 
         let now = Instant::now();
-        if dock.visible == visible && dock.next_refresh.is_some_and(|next| now < next) {
+        if dock.visible == visible
+            && let Some(next) = dock.next_refresh.filter(|&next| now < next)
+        {
+            if dock.count > 0 {
+                ctx.request_repaint_after(next - now);
+            }
             return;
         }
         let visibility_changed = dock.visible != visible;
@@ -190,6 +204,7 @@ pub(crate) fn update(ctx: &egui::Context, items: &[Item], visible: bool) {
             dock.entries.extend(
                 items
                     .iter()
+                    .rev()
                     .filter(|item| active(item))
                     .map(|item| (item.id, crate::i18n::os_text(&item.file_name))),
             );
@@ -307,6 +322,17 @@ mod tests {
         assert_eq!(
             meter([(Some(5), 10, false)].into_iter()),
             Some(Meter::Transfer(99))
+        );
+        assert_eq!(
+            meter(
+                [
+                    (None, 10, false),
+                    (Some(50), 50, true),
+                    (Some(100), 30, false)
+                ]
+                .into_iter()
+            ),
+            Some(Meter::Transfer(30))
         );
         for part in [(None, 10, false), (Some(10), 10, true), (Some(0), 0, false)] {
             assert_eq!(meter([part].into_iter()), Some(Meter::Working));

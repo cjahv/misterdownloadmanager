@@ -2926,6 +2926,7 @@ pub mod open_events {
                     .and_then(|pid| NSRunningApplication::runningApplicationWithProcessIdentifier(pid.int32Value()))
                     .and_then(|app| app.bundleIdentifier());
                 if sender.is_some_and(|id| id.isEqualToString(objc2_foundation::ns_string!("com.apple.dock"))) {
+                    tracing::debug!("reopened from the Dock");
                     super::macos_dock::reopen();
                     (self.ivars().wake)();
                     return;

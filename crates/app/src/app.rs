@@ -4890,11 +4890,11 @@ impl App {
                     .any(|i| i.id == *id && macos_dock::active(i))
             }),
             Request::Reopen => {
-                let running = self.items.iter().rev().filter(|i| macos_dock::active(i));
+                let mut running = self.items.iter().rev().filter(|i| macos_dock::active(i));
                 running
                     .clone()
                     .find(|i| Some(i.id) == self.dock_recent)
-                    .or_else(|| running.into_iter().next())
+                    .or_else(|| running.next())
                     .map(|i| i.id)
             }
         };
@@ -4906,7 +4906,7 @@ impl App {
             }
             self.dock_recent = Some(id);
             ctx.request_ui_pass(egui::ViewportId::ROOT);
-        } else if !matches!(request, Request::Download(_)) {
+        } else {
             self.show_window(ctx);
         }
     }
