@@ -319,6 +319,8 @@ pub struct Progress {
     /// Hidden in the notification area (#63): not shown, its tab and choices kept for when it
     /// comes back (the tray's "Downloads in progress", or the download double-clicked).
     pub hidden: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) dock_restore: bool,
     /// A tray shows MDM's icon, so the window can be hidden there (set by the app each frame).
     pub tray: bool,
     /// Options → General → "Minimize to the notification area": Minimize hides it there too.
@@ -409,6 +411,8 @@ impl Progress {
             keep_sharing: false,
             host: None,
             hidden: false,
+            #[cfg(target_os = "macos")]
+            dock_restore: false,
             tray: false,
             minimize_to_tray: false,
             main_shown: true,
@@ -597,6 +601,8 @@ impl Progress {
         }
         // Minimize hides it in the notification area when asked (and a tray can bring it back).
         let minimize_hides = self.tray && self.minimize_to_tray;
+        #[cfg(target_os = "macos")]
+        let minimize_hides = minimize_hides && !self.dock_restore;
         // The window, once its frame is applied (Windows: its caption parts go to its hit test).
         let action = ctx.show_viewport_immediate(vid, builder, |ui, _| {
             crate::dialogs::keyboard_to_click(ui.ctx());
@@ -705,6 +711,14 @@ impl Progress {
             !closing,
             true,
         );
+        #[cfg(target_os = "macos")]
+        if self.dock_restore
+            && !closing
+            && ctx.data(|d| d.get_temp::<bool>(key.with("shown")).unwrap_or(false))
+        {
+            self.dock_restore = false;
+            crate::dialogs::raise(ctx, vid);
+        }
         let action = match (action, self.pending_limit.take()) {
             (Action::None, Some((limit, remember))) => Action::Limit(limit, remember),
             (a, _) => a,
