@@ -1564,6 +1564,8 @@ pub struct App {
     /// The policy AppKit actually accepted, independent of the saved preference.
     #[cfg(target_os = "macos")]
     dock_hidden: bool,
+    #[cfg(target_os = "macos")]
+    dock_recent: Option<u64>,
     /// Linux: the icon being made beside the window (#828: its library waits for the session
     /// bus); `tray` once it is.
     #[cfg(target_os = "linux")]
@@ -2296,6 +2298,8 @@ impl App {
             tray: None,
             #[cfg(target_os = "macos")]
             dock_hidden: false,
+            #[cfg(target_os = "macos")]
+            dock_recent: None,
             #[cfg(target_os = "linux")]
             tray_setup: None,
             tray_limiter: None,
@@ -4869,6 +4873,41 @@ impl App {
     fn apply_dock_visibility(&mut self, hide: bool) {
         if self.dock_hidden != hide && crate::unix::set_dock_hidden(hide) {
             self.dock_hidden = hide;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_dock_request(&mut self, ctx: &egui::Context) {
+        use crate::unix::macos_dock::{self, Request};
+        let Some(request) = macos_dock::take_request() else {
+            return;
+        };
+        let id = match request {
+            Request::Main => None,
+            Request::Download(id) => Some(id).filter(|id| {
+                self.items
+                    .iter()
+                    .any(|i| i.id == *id && macos_dock::active(i))
+            }),
+            Request::Reopen => {
+                let mut running = self.items.iter().rev().filter(|i| macos_dock::active(i));
+                running
+                    .clone()
+                    .find(|i| Some(i.id) == self.dock_recent)
+                    .or_else(|| running.next())
+                    .map(|i| i.id)
+            }
+        };
+        if let Some(id) = id {
+            crate::unix::macos_unhide_app();
+            self.open_item(id);
+            if let Some(window) = self.progress.iter_mut().find(|p| p.id == id) {
+                window.dock_restore = true;
+            }
+            self.dock_recent = Some(id);
+            ctx.request_ui_pass(egui::ViewportId::ROOT);
+        } else {
+            self.show_window(ctx);
         }
     }
 
@@ -13222,6 +13261,14 @@ impl App {
                     }
                 }
                 actions.push((p.id, p.show(ctx, item, item.snap.as_ref())));
+                #[cfg(target_os = "macos")]
+                if crate::unix::macos_dock::active(item)
+                    && ctx.input_for(egui::ViewportId::from_hash_of(("progress", p.id)), |i| {
+                        i.viewport().focused
+                    }) == Some(true)
+                {
+                    self.dock_recent = Some(p.id);
+                }
             }
         }
         for (id, a) in actions {
@@ -13540,6 +13587,11 @@ impl App {
             self.watch_clipboard(ctx);
             crate::crash::step(crate::crash::Step::Tray);
             self.tray(ctx);
+            #[cfg(target_os = "macos")]
+            if !crate::offscreen() {
+                self.handle_dock_request(ctx);
+                crate::unix::macos_dock::update(ctx, &self.items, !self.dock_hidden);
+            }
             // The taskbar button's green bar: everything running, as one.
             #[cfg(windows)]
             {

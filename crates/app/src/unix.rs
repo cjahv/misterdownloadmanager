@@ -9,6 +9,8 @@
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_choices;
 #[cfg(target_os = "macos")]
+pub(crate) mod macos_dock;
+#[cfg(target_os = "macos")]
 pub(crate) mod macos_icons;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_menu;
@@ -2825,8 +2827,8 @@ fn raster_mac_image(image: &objc2_app_kit::NSImage, px: u32) -> Option<crate::fi
 ///
 /// The same goes for MDM opened again while it runs (#1125): a click on its icon in the Dock,
 /// or MDM.app opened from Finder, Launchpad or Spotlight. macOS starts no second copy for that:
-/// it sends the running one a reopen event, which brings the main window back as a second start
-/// does on Windows and Linux. So a window closed into the Dock always has its way back.
+/// it sends the running one a reopen event. Dock clicks can restore a download window,
+/// while other reopens still bring the main window back.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod open_events {
@@ -2837,6 +2839,7 @@ pub mod open_events {
 
     use objc2::rc::Retained;
     use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2_app_kit::NSRunningApplication;
     use objc2_foundation::{
         NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNotificationCenter,
         NSObject, NSString,
@@ -2912,11 +2915,22 @@ pub mod open_events {
                 }
             }
 
-            /// Opened again (its icon in the Dock clicked): a plain second start, which brings
-            /// the main window back in front, hidden or minimized.
+            /// Reuse the system reopen event without changing the second-start command.
             #[unsafe(method(reopen:withReplyEvent:))]
-            fn reopen(&self, _event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-                tracing::info!("opened again from the system (the Dock): the window comes back");
+            fn reopen(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
+                // The Apple event manager supplies keySenderPIDAttr.
+                let pid: Option<Retained<NSAppleEventDescriptor>> = unsafe {
+                    msg_send![event, attributeDescriptorForKeyword: u32::from_be_bytes(*b"spid")]
+                };
+                let sender = pid
+                    .and_then(|pid| NSRunningApplication::runningApplicationWithProcessIdentifier(pid.int32Value()))
+                    .and_then(|app| app.bundleIdentifier());
+                if sender.is_some_and(|id| id.isEqualToString(objc2_foundation::ns_string!("com.apple.dock"))) {
+                    tracing::debug!("reopened from the Dock");
+                    super::macos_dock::reopen();
+                    (self.ivars().wake)();
+                    return;
+                }
                 let _ = self.ivars().tx.send(mdm_ipc::Incoming {
                     cmd: mdm_ipc::Command::default(),
                     reply: None,
